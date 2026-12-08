@@ -35,15 +35,16 @@ jobs:
           EOF
 
       - name: Setup Unity
-        uses: RageAgainstThePixel/setup-unity@v3
+        uses: RageAgainstThePixel/unity-setup@v3
         with:
-          project-path: UnityProject
-          modules: android
+          unity-version: 2022.3.62f2
+          build-targets: Android
+          allow-security-alert: true
 
       - name: Activate Unity Personal License
         uses: RageAgainstThePixel/activate-unity-license@v3
         with:
-          license: Personal
+          license: 'personal'
           username: ${{ secrets.UNITY_USERNAME }}
           password: ${{ secrets.UNITY_PASSWORD }}
 
