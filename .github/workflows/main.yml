@@ -1,20 +1,41 @@
-name: Get Unity License
+name: Build Unity Android Mono
 
 on:
   workflow_dispatch:
 
 jobs:
-  requestActivation:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Request manual activation file
-        id: getManualLicenseFile
-        uses: game-ci/unity-request-activation-file@v2
-        with:
-          unityVersion: 2022.3.42f1
+      - name: Create empty Unity project
+        run: |
+          mkdir -p UnityProject/Assets/Editor UnityProject/Packages UnityProject/ProjectSettings
+          echo "m_EditorVersion: 2022.3.62f2" > UnityProject/ProjectSettings/ProjectVersion.txt
+          echo '{"dependencies":{}}' > UnityProject/Packages/manifest.json
+          cat << 'EOF' > UnityProject/Assets/Editor/BuildScript.cs
+          using UnityEditor;
+          public class BuildScript {
+              public static void Build() {
+                  PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.Mono2x);
+                  PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARMv7;
+                  BuildPipeline.BuildPlayer(new string[0], "build/Android/runtime.apk", BuildTarget.Android, BuildOptions.None);
+              }
+          }
+          EOF
 
-      - name: Upload activation file
+      - name: Build Android APK
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_USERNAME: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: UnityProject
+          unityVersion: 2022.3.62f2
+          targetPlatform: Android
+          buildMethod: BuildScript.Build
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Unity_Activation_File
-          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          name: Unity-Mono-Runtime-APK
+          path: build/Android/runtime.apk
