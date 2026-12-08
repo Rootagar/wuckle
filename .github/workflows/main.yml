@@ -33,9 +33,19 @@ jobs:
           EOF
           )
           echo "Downloading: $URL"
-          curl -fL "$URL" -o android.tar.xz
+          curl -fL "$URL" -o android_archive
+          FILE_TYPE=$(file -b android_archive | tr '[:upper:]' '[:lower:]')
+          echo "Archive type: $FILE_TYPE"
           mkdir -p android_player
-          tar -xf android.tar.xz -C android_player
+          case "$FILE_TYPE" in
+            *gzip*) tar -xzf android_archive -C android_player ;;
+            *bzip2*) tar -xjf android_archive -C android_player ;;
+            *7-zip*) 7z x -y -oandroid_player android_archive >/dev/null ;;
+            *zip*) unzip -q android_archive -d android_player ;;
+            *xz*) tar -xJf android_archive -C android_player ;;
+            *tar*) tar -xf android_archive -C android_player ;;
+            *) 7z x -y -oandroid_player android_archive >/dev/null || tar -xaf android_archive -C android_player ;;
+          esac
 
       - name: Build Mono Runtime APK
         run: |
@@ -43,9 +53,17 @@ jobs:
           BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls -v "$ANDROID_HOME/build-tools" | tail -n 1)"
           ANDROID_JAR="$ANDROID_HOME/platforms/$(ls -v "$ANDROID_HOME/platforms" | tail -n 1)/android.jar"
 
-          CLASSES_JAR=$(find android_player -ipath "*mono*release*" -name "classes.jar" | head -n 1)
-          LIBS_DIR=$(find android_player -ipath "*mono*release*armeabi-v7a" -type d | head -n 1)
-          ACTIVITY_JAVA=$(find android_player -name "UnityPlayerActivity.java" | head -n 1)
+          CLASSES_JAR=$(find android_player -type f -ipath "*mono*release*" -name "classes.jar" | head -n 1)
+          if [ -z "$CLASSES_JAR" ]; then
+            CLASSES_JAR=$(find android_player -type f -name "classes.jar" | head -n 1)
+          fi
+
+          LIBS_DIR=$(find android_player -type f -name "libunity.so" -ipath "*mono*release*armeabi-v7a*" ! -ipath "*symbol*" -exec dirname {} \; | head -n 1)
+          if [ -z "$LIBS_DIR" ]; then
+            LIBS_DIR=$(find android_player -type f -name "libunity.so" -ipath "*mono*armeabi-v7a*" ! -ipath "*symbol*" -exec dirname {} \; | head -n 1)
+          fi
+
+          ACTIVITY_JAVA=$(find android_player -type f -name "UnityPlayerActivity.java" | head -n 1)
 
           echo "CLASSES_JAR=$CLASSES_JAR"
           echo "LIBS_DIR=$LIBS_DIR"
@@ -59,9 +77,13 @@ jobs:
 
           cp "$LIBS_DIR"/*.so build/apk_contents/lib/armeabi-v7a/
           if [ ! -f build/apk_contents/lib/armeabi-v7a/libmonobdwgc-2.0.so ]; then
-            MONO_SO=$(find android_player -path "*armeabi-v7a*" -name "libmonobdwgc-2.0.so" | grep -i release | head -n 1 || true)
-            [ -z "$MONO_SO" ] && MONO_SO=$(find android_player -path "*armeabi-v7a*" -name "libmonobdwgc-2.0.so" | head -n 1 || true)
-            [ -n "$MONO_SO" ] && cp "$MONO_SO" build/apk_contents/lib/armeabi-v7a/
+            MONO_SO=$(find android_player -type f -name "libmonobdwgc-2.0.so" -ipath "*armeabi-v7a*" ! -ipath "*symbol*" | grep -i release | head -n 1 || true)
+            if [ -z "$MONO_SO" ]; then
+              MONO_SO=$(find android_player -type f -name "libmonobdwgc-2.0.so" -ipath "*armeabi-v7a*" ! -ipath "*symbol*" | head -n 1 || true)
+            fi
+            if [ -n "$MONO_SO" ]; then
+              cp "$MONO_SO" build/apk_contents/lib/armeabi-v7a/
+            fi
           fi
 
           ls -la build/apk_contents/lib/armeabi-v7a/
@@ -95,15 +117,21 @@ jobs:
           </manifest>
           EOF
 
-          javac -source 8 -target 8 -cp "$ANDROID_JAR:$CLASSES_JAR" -d build/classes "$ACTIVITY_JAVA"
-          "$BUILD_TOOLS/d8" --min-api 22 --lib "$ANDROID_JAR" --output build/apk_contents "$CLASSES_JAR" $(find build/classes -name '*.class')
+          if jar tf "$CLASSES_JAR" | grep -q "com/unity3d/player/UnityPlayerActivity.class"; then
+            "$BUILD_TOOLS/d8" --min-api 22 --lib "$ANDROID_JAR" --output build/apk_contents "$CLASSES_JAR"
+          else
+            javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR:$CLASSES_JAR" -d build/classes "$ACTIVITY_JAVA"
+            "$BUILD_TOOLS/d8" --min-api 22 --lib "$ANDROID_JAR" --output build/apk_contents "$CLASSES_JAR" $(find build/classes -name '*.class')
+          fi
+
           "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -o build/unaligned.apk
 
           (cd build/apk_contents && zip -r ../unaligned.apk classes*.dex assets && zip -0 -r ../unaligned.apk lib)
           "$BUILD_TOOLS/zipalign" -p -f 4 build/unaligned.apk build/runtime.apk
 
+          rm -f debug.keystore
           keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android build/runtime.apk
+          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android build/runtime.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
