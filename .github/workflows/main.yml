@@ -10,10 +10,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Unity
+        uses: RageAgainstThePixel/unity-setup@v3
+        with:
+          unity-version: 2022.3.62f2
+          build-targets: Android
+          allow-security-alert: true
+
       - name: Create empty Unity project
         run: |
           mkdir -p UnityProject/Assets/Editor UnityProject/Packages UnityProject/ProjectSettings
-          echo "m_EditorVersion: 2022.3.62f2" > UnityProject/ProjectSettings/ProjectVersion.txt
           echo '{"dependencies":{}}' > UnityProject/Packages/manifest.json
           cat << 'EOF' > UnityProject/Assets/Editor/BuildScript.cs
           using System.IO;
@@ -33,13 +39,6 @@ jobs:
               }
           }
           EOF
-
-      - name: Setup Unity
-        uses: RageAgainstThePixel/unity-setup@v3
-        with:
-          unity-version: 2022.3.62f2
-          build-targets: Android
-          allow-security-alert: true
 
       - name: Activate Unity Personal License
         uses: RageAgainstThePixel/activate-unity-license@v3
