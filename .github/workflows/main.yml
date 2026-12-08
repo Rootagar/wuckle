@@ -7,56 +7,106 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Unity
-        uses: RageAgainstThePixel/unity-setup@v3
-        with:
-          unity-version: 2022.3.62f2
-          build-targets: Android
-          allow-security-alert: true
-
-      - name: Create empty Unity project
+      - name: Download Unity 2022.3.62f2 Android Runtime
         run: |
-          mkdir -p UnityProject/Assets/Editor UnityProject/Packages UnityProject/ProjectSettings
-          echo '{"dependencies":{}}' > UnityProject/Packages/manifest.json
-          cat << 'EOF' > UnityProject/Assets/Editor/BuildScript.cs
-          using System.IO;
-          using UnityEditor;
+          set -e
+          URL=$(python3 - << 'EOF'
+          import json, urllib.request
 
-          public class BuildScript {
-              public static void Build() {
-                  Directory.CreateDirectory("build/Android");
-                  PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.Mono2x);
-                  PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARMv7;
-                  BuildPipeline.BuildPlayer(
-                      new string[0],
-                      "build/Android/runtime.apk",
-                      BuildTarget.Android,
-                      BuildOptions.None
-                  );
-              }
-          }
+          def find_android_url(version):
+              api = f"https://services.api.unity.com/unity/editor/release/v1/releases?version={version}&limit=5"
+              req = urllib.request.Request(api, headers={"User-Agent": "UnityHub/3.8.0"})
+              with urllib.request.urlopen(req) as resp:
+                  data = json.loads(resp.read().decode())
+              for rel in data.get("results", []):
+                  for dl in rel.get("downloads", []):
+                      if dl.get("platform") == "LINUX":
+                          for mod in dl.get("modules", []):
+                              if mod.get("id") == "android" and mod.get("url"):
+                                  return mod["url"]
+              return ""
+
+          url = find_android_url("2022.3.62f2") or find_android_url("2022.3.62")
+          if not url:
+              raise SystemExit("Android module URL not found in Unity API")
+          print(url)
+          EOF
+          )
+          echo "Downloading: $URL"
+          curl -fL "$URL" -o android.tar.xz
+          mkdir -p android_player
+          tar -xf android.tar.xz -C android_player
+
+      - name: Build Mono Runtime APK
+        run: |
+          set -e
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls -v "$ANDROID_HOME/build-tools" | tail -n 1)"
+          ANDROID_JAR="$ANDROID_HOME/platforms/$(ls -v "$ANDROID_HOME/platforms" | tail -n 1)/android.jar"
+
+          CLASSES_JAR=$(find android_player -ipath "*mono*release*" -name "classes.jar" | head -n 1)
+          LIBS_DIR=$(find android_player -ipath "*mono*release*armeabi-v7a" -type d | head -n 1)
+          ACTIVITY_JAVA=$(find android_player -name "UnityPlayerActivity.java" | head -n 1)
+
+          echo "CLASSES_JAR=$CLASSES_JAR"
+          echo "LIBS_DIR=$LIBS_DIR"
+          echo "ACTIVITY_JAVA=$ACTIVITY_JAVA"
+
+          test -n "$CLASSES_JAR"
+          test -n "$LIBS_DIR"
+          test -n "$ACTIVITY_JAVA"
+
+          mkdir -p build/classes build/apk_contents/lib/armeabi-v7a build/apk_contents/assets/bin/Data
+
+          cp "$LIBS_DIR"/*.so build/apk_contents/lib/armeabi-v7a/
+          if [ ! -f build/apk_contents/lib/armeabi-v7a/libmonobdwgc-2.0.so ]; then
+            MONO_SO=$(find android_player -path "*armeabi-v7a*" -name "libmonobdwgc-2.0.so" | grep -i release | head -n 1 || true)
+            [ -z "$MONO_SO" ] && MONO_SO=$(find android_player -path "*armeabi-v7a*" -name "libmonobdwgc-2.0.so" | head -n 1 || true)
+            [ -n "$MONO_SO" ] && cp "$MONO_SO" build/apk_contents/lib/armeabi-v7a/
+          fi
+
+          ls -la build/apk_contents/lib/armeabi-v7a/
+          test -f build/apk_contents/lib/armeabi-v7a/libunity.so
+          test -f build/apk_contents/lib/armeabi-v7a/libmain.so
+          test -f build/apk_contents/lib/armeabi-v7a/libmonobdwgc-2.0.so
+
+          touch build/apk_contents/assets/bin/Data/.keep
+
+          cat << 'EOF' > AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.port.wuckle"
+              android:versionCode="1"
+              android:versionName="1.0">
+              <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="33" />
+              <uses-feature android:glEsVersion="0x00030000" />
+              <application android:label="White Knuckle" android:extractNativeLibs="true">
+                  <activity
+                      android:name="com.unity3d.player.UnityPlayerActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <meta-data android:name="unityplayer.UnityActivity" android:value="true" />
+                  </activity>
+              </application>
+          </manifest>
           EOF
 
-      - name: Activate Unity Personal License
-        uses: RageAgainstThePixel/activate-unity-license@v3
-        with:
-          license: 'personal'
-          username: ${{ secrets.UNITY_USERNAME }}
-          password: ${{ secrets.UNITY_PASSWORD }}
+          javac -source 8 -target 8 -cp "$ANDROID_JAR:$CLASSES_JAR" -d build/classes "$ACTIVITY_JAVA"
+          "$BUILD_TOOLS/d8" --min-api 22 --lib "$ANDROID_JAR" --output build/apk_contents "$CLASSES_JAR" $(find build/classes -name '*.class')
+          "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -o build/unaligned.apk
 
-      - name: Build Android APK
-        run: |
-          "$UNITY_EDITOR_PATH" -batchmode -nographics -quit \
-            -projectPath UnityProject \
-            -buildTarget Android \
-            -executeMethod BuildScript.Build \
-            -logFile -
+          (cd build/apk_contents && zip -r ../unaligned.apk classes*.dex assets && zip -0 -r ../unaligned.apk lib)
+          "$BUILD_TOOLS/zipalign" -p -f 4 build/unaligned.apk build/runtime.apk
+
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          "$BUILD_TOOLS/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android build/runtime.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Unity-Mono-Runtime-APK
-          path: build/Android/runtime.apk
+          path: build/runtime.apk
