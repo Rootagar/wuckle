@@ -16,27 +16,44 @@ jobs:
           echo "m_EditorVersion: 2022.3.62f2" > UnityProject/ProjectSettings/ProjectVersion.txt
           echo '{"dependencies":{}}' > UnityProject/Packages/manifest.json
           cat << 'EOF' > UnityProject/Assets/Editor/BuildScript.cs
+          using System.IO;
           using UnityEditor;
+
           public class BuildScript {
               public static void Build() {
+                  Directory.CreateDirectory("build/Android");
                   PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.Mono2x);
                   PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARMv7;
-                  BuildPipeline.BuildPlayer(new string[0], "build/Android/runtime.apk", BuildTarget.Android, BuildOptions.None);
+                  BuildPipeline.BuildPlayer(
+                      new string[0],
+                      "build/Android/runtime.apk",
+                      BuildTarget.Android,
+                      BuildOptions.None
+                  );
               }
           }
           EOF
 
-      - name: Build Android APK
-        uses: game-ci/unity-builder@v4
-        env:
-          UNITY_USERNAME: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+      - name: Setup Unity
+        uses: RageAgainstThePixel/setup-unity@v3
         with:
-          projectPath: UnityProject
-          unityVersion: 2022.3.62f2
-          targetPlatform: Android
-          versioning: None
-          buildMethod: BuildScript.Build
+          project-path: UnityProject
+          modules: android
+
+      - name: Activate Unity Personal License
+        uses: RageAgainstThePixel/activate-unity-license@v3
+        with:
+          license: Personal
+          username: ${{ secrets.UNITY_USERNAME }}
+          password: ${{ secrets.UNITY_PASSWORD }}
+
+      - name: Build Android APK
+        run: |
+          "$UNITY_EDITOR_PATH" -batchmode -nographics -quit \
+            -projectPath UnityProject \
+            -buildTarget Android \
+            -executeMethod BuildScript.Build \
+            -logFile -
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
