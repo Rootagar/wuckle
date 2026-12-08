@@ -35,6 +35,7 @@ jobs:
           projectPath: UnityProject
           unityVersion: 2022.3.62f2
           targetPlatform: Android
+          versioning: None
           buildMethod: BuildScript.Build
 
       - name: Upload APK
